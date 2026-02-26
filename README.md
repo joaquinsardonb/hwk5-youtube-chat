@@ -1,6 +1,28 @@
-# Chat App
+# Chat App — Homework 5: YouTube AI Chat Assistant
 
-A React chatbot with Gemini AI, web search, user auth, MongoDB persistence, and client-side data analysis. Glassmorphism UI with streaming responses, CSV upload, and code execution.
+A React chatbot with Gemini AI, web search, user auth, MongoDB persistence, and client-side data analysis. This version adds **YouTube channel analysis** and the features required for HW5 (MGT 575 – Generative AI and Social Media).
+
+## Homework 5 – Features Added
+
+1. **Chat personalization** – First Name and Last Name added to the Create Account form; saved in the database; after login, the user’s name is put in the chat context and the AI addresses the user by name in the first message.
+
+2. **YouTube Channel Data Download tab** – After login, a tab **“YouTube Channel Download”** lets the user enter a YouTube channel URL (e.g. `https://www.youtube.com/@veritasium`), set max videos (default 10, max 100), and click **Download Channel Data**. The app downloads metadata (title, description, duration, release date, view count, like count, comment count, video URL, thumbnail) and shows a progress bar; the user can download the result as a JSON file. A sample file for 10 videos is in `public/veritasium_channel_10.json` (regenerate with your own key via the tab if needed).
+
+3. **JSON chat input** – The user can drag a JSON file (channel data) into the chat; it is loaded into the conversation context and is available for the AI and for tool execution. The system prompt in `public/prompt_chat.txt` describes how the AI should handle JSON files.
+
+4. **Chat Tool: `generateImage`** – The user can generate an image from a text prompt and an optional anchor image (dragged in). The image is displayed in the chat with a download button and click-to-enlarge (lightbox). Described in `prompt_chat.txt`.
+
+5. **Chat Tool: `plot_metric_vs_time`** – Plots any numeric field (views, likes, comments, duration, etc.) vs time for the channel videos. The plot is a React component in the chat with enlarge and download. Described in `prompt_chat.txt`.
+
+6. **Chat Tool: `play_video`** – When the user asks to play or open a video from the loaded channel data, a clickable card with video title and thumbnail is shown; clicking opens the video in a new tab on YouTube. The user can specify the video by title, ordinal (e.g. “first video”), or “most viewed”. Described in `prompt_chat.txt`.
+
+7. **Chat Tool: `compute_stats_json`** – Computes mean, median, std, min, and max for any numeric field in the channel JSON (e.g. `view_count`, `like_count`, `comment_count`, `duration_seconds`). Described in `prompt_chat.txt`.
+
+8. **Prompt engineering** – The system prompt in `public/prompt_chat.txt` defines the AI as a YouTube analyze assistant, explains that it receives JSON files of YouTube channel data, and describes the tools to analyze data and generate content (including `generateImage`).
+
+**Required tool names (exact):** `generateImage`, `plot_metric_vs_time`, `play_video`, `compute_stats_json`.
+
+---
 
 ## How It Works
 
@@ -18,6 +40,7 @@ Create a `.env` file in the project root with:
 | `REACT_APP_GEMINI_API_KEY` | Yes | Frontend (baked in at build) | Google Gemini API key. Get one at [Google AI Studio](https://aistudio.google.com/apikey). |
 | `REACT_APP_MONGODB_URI` | Yes | Backend | MongoDB Atlas connection string. Format: `mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/` |
 | `REACT_APP_API_URL` | Production only | Frontend (baked in at build) | Full URL of the backend, e.g. `https://your-backend.onrender.com`. Leave blank for local dev (proxy handles it). |
+| `YOUTUBE_API_KEY` or `REACT_APP_YOUTUBE_API_KEY` | For YouTube tab | Backend | YouTube Data API v3 key, for the **YouTube Channel Download** tab. Get one at [Google Cloud Console](https://console.cloud.google.com/apis/credentials). Without it, the tab will show an error when downloading. |
 
 The backend also accepts `MONGODB_URI` or `REACT_APP_MONGO_URI` as the MongoDB connection string if you prefer those names.
 
@@ -49,6 +72,8 @@ One document per registered user.
 | `username` | string | Lowercase username |
 | `password` | string | bcrypt hash |
 | `email` | string | Email address (optional) |
+| `firstName` | string | First name (optional, HW5) |
+| `lastName` | string | Last name (optional, HW5) |
 | `createdAt` | string | ISO timestamp |
 
 #### Collection: `sessions`

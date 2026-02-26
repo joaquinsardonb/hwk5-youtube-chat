@@ -5,3 +5,8 @@
 .App {
   min-height: 100vh;
 }
+
+.app-logged-in .chat-layout {
+  flex: 1;
+  min-height: 0;
+}

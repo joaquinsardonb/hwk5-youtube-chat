@@ -47,17 +47,21 @@ app.get('/api/status', async (req, res) => {
 
 app.post('/api/users', async (req, res) => {
   try {
-    const { username, password, email } = req.body;
+    const { username, password, email, firstName, lastName } = req.body;
     if (!username || !password)
       return res.status(400).json({ error: 'Username and password required' });
     const name = String(username).trim().toLowerCase();
     const existing = await db.collection('users').findOne({ username: name });
     if (existing) return res.status(400).json({ error: 'Username already exists' });
     const hashed = await bcrypt.hash(password, 10);
+    const first = firstName != null ? String(firstName).trim() : null;
+    const last = lastName != null ? String(lastName).trim() : null;
     await db.collection('users').insertOne({
       username: name,
       password: hashed,
       email: email ? String(email).trim().toLowerCase() : null,
+      firstName: first || null,
+      lastName: last || null,
       createdAt: new Date().toISOString(),
     });
     res.json({ ok: true });
@@ -76,7 +80,12 @@ app.post('/api/users/login', async (req, res) => {
     if (!user) return res.status(401).json({ error: 'User not found' });
     const ok = await bcrypt.compare(password, user.password);
     if (!ok) return res.status(401).json({ error: 'Invalid password' });
-    res.json({ ok: true, username: name });
+    res.json({
+      ok: true,
+      username: name,
+      firstName: user.firstName || null,
+      lastName: user.lastName || null,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -201,6 +210,153 @@ app.get('/api/messages', async (req, res) => {
       };
     });
     res.json(msgs);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── YouTube Channel Data ─────────────────────────────────────────────────────
+// Requires YOUTUBE_API_KEY or REACT_APP_YOUTUBE_API_KEY in .env (YouTube Data API v3)
+
+const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY || process.env.REACT_APP_YOUTUBE_API_KEY;
+
+function parseDuration(iso) {
+  if (!iso || typeof iso !== 'string') return null;
+  const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+  if (!match) return null;
+  const h = parseInt(match[1], 10) || 0;
+  const m = parseInt(match[2], 10) || 0;
+  const s = parseInt(match[3], 10) || 0;
+  return h * 3600 + m * 60 + s;
+}
+
+app.post('/api/youtube/channel', async (req, res) => {
+  if (!YOUTUBE_API_KEY) {
+    return res.status(503).json({ error: 'YouTube API key not configured. Add YOUTUBE_API_KEY to .env' });
+  }
+  try {
+    const { channelUrl, maxVideos = 10 } = req.body;
+    if (!channelUrl) return res.status(400).json({ error: 'channelUrl required' });
+    const max = Math.min(Math.max(1, parseInt(maxVideos, 10) || 10), 100);
+    let channelId = null;
+    let handle = null;
+    const url = String(channelUrl).trim();
+    const handleMatch = url.match(/youtube\.com\/@([^/?]+)/);
+    const channelMatch = url.match(/youtube\.com\/channel\/([^/?]+)/);
+    if (handleMatch) handle = handleMatch[1];
+    else if (channelMatch) channelId = channelMatch[1];
+    if (!handle && !channelId) return res.status(400).json({ error: 'Invalid channel URL. Use https://www.youtube.com/@handle or https://www.youtube.com/channel/ID' });
+
+    if (!channelId) {
+      const chRes = await fetch(
+        `https://www.googleapis.com/youtube/v3/channels?part=snippet,contentDetails&forHandle=${encodeURIComponent(handle)}&key=${YOUTUBE_API_KEY}`
+      );
+      const chData = await chRes.json();
+      if (chData.error) return res.status(400).json({ error: chData.error.message || 'Channel not found' });
+      const ch = chData.items?.[0];
+      if (!ch) return res.status(404).json({ error: 'Channel not found' });
+      channelId = ch.id;
+    }
+
+    const plRes = await fetch(
+      `https://www.googleapis.com/youtube/v3/channels?part=contentDetails&id=${channelId}&key=${YOUTUBE_API_KEY}`
+    );
+    const plData = await plRes.json();
+    const uploadsId = plData.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
+    if (!uploadsId) return res.status(400).json({ error: 'Could not get uploads playlist' });
+
+    const videoIds = [];
+    let pageToken = '';
+    while (videoIds.length < max) {
+      const listRes = await fetch(
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${uploadsId}&maxResults=${Math.min(50, max - videoIds.length)}&pageToken=${pageToken}&key=${YOUTUBE_API_KEY}`
+      );
+      const listData = await listRes.json();
+      if (listData.error) return res.status(400).json({ error: listData.error.message });
+      const items = listData.items || [];
+      for (const it of items) {
+        const vid = it.snippet?.resourceId?.videoId;
+        if (vid) videoIds.push(vid);
+      }
+      if (videoIds.length >= max) break;
+      pageToken = listData.nextPageToken || '';
+      if (!pageToken) break;
+    }
+    const ids = videoIds.slice(0, max);
+    const detailsRes = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails,statistics&id=${ids.join(',')}&key=${YOUTUBE_API_KEY}`
+    );
+    const detailsData = await detailsRes.json();
+    const videos = (detailsData.items || []).map((v) => {
+      const sn = v.snippet || {};
+      const stat = v.statistics || {};
+      const dur = parseDuration(v.contentDetails?.duration);
+      return {
+        video_id: v.id,
+        title: sn.title || '',
+        description: (sn.description || '').slice(0, 2000),
+        transcript: null,
+        duration_seconds: dur,
+        release_date: sn.publishedAt || null,
+        view_count: parseInt(stat.viewCount, 10) || 0,
+        like_count: parseInt(stat.likeCount, 10) || 0,
+        comment_count: parseInt(stat.commentCount, 10) || 0,
+        video_url: `https://www.youtube.com/watch?v=${v.id}`,
+        thumbnail_url: sn.thumbnails?.medium?.url || sn.thumbnails?.default?.url || null,
+      };
+    });
+    res.json({ channelId, videos });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Generate Image (Gemini) ───────────────────────────────────────────────────
+// Uses Gemini 2.0 Flash image generation when available; otherwise returns placeholder.
+
+const GEMINI_API_KEY = process.env.REACT_APP_GEMINI_API_KEY;
+
+app.post('/api/generate-image', async (req, res) => {
+  if (!GEMINI_API_KEY) {
+    return res.status(503).json({ error: 'REACT_APP_GEMINI_API_KEY not set' });
+  }
+  try {
+    const { prompt, anchorImageBase64, mimeType } = req.body;
+    if (!prompt) return res.status(400).json({ error: 'prompt required' });
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${GEMINI_API_KEY}`;
+    const parts = [{ text: `Generate an image: ${prompt}. Respond with an image only.` }];
+    if (anchorImageBase64) {
+      parts.unshift({
+        inline_data: {
+          mime_type: mimeType || 'image/png',
+          data: anchorImageBase64,
+        },
+      });
+    }
+    const body = {
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        responseModalities: ['image', 'text'],
+        responseMimeType: 'image/png',
+      },
+    };
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json();
+    const candidate = data.candidates?.[0];
+    const part = candidate?.content?.parts?.find((p) => p.inlineData);
+    if (part?.inlineData?.data) {
+      return res.type('application/json').json({
+        imageBase64: part.inlineData.data,
+        mimeType: part.inlineData.mimeType || 'image/png',
+      });
+    }
+    return res.status(502).json({
+      error: 'Image generation not available with this model. Use an image-capable Gemini model or Imagen API.',
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

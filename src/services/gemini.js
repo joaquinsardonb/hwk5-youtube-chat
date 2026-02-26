@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { CSV_TOOL_DECLARATIONS } from './csvTools';
+import { YOUTUBE_TOOL_DECLARATIONS } from './youtubeTools';
 
 const genAI = new GoogleGenerativeAI(process.env.REACT_APP_GEMINI_API_KEY || '');
 
@@ -33,8 +34,13 @@ async function loadSystemPrompt() {
 // useCodeExecution: pass true to use codeExecution tool (CSV/analysis),
 //                   false (default) to use googleSearch tool.
 // Note: Gemini does not support both tools simultaneously.
-export const streamChat = async function* (history, newMessage, imageParts = [], useCodeExecution = false) {
-  const systemInstruction = await loadSystemPrompt();
+// userContext: { firstName, lastName } to inject "Address the user by name" into system.
+export const streamChat = async function* (history, newMessage, imageParts = [], useCodeExecution = false, userContext = null) {
+  let systemInstruction = await loadSystemPrompt();
+  if (userContext?.firstName || userContext?.lastName) {
+    const name = [userContext.firstName, userContext.lastName].filter(Boolean).join(' ').trim();
+    if (name) systemInstruction += `\n\nThe user you are talking to is: ${name}. Address them by name in your first message.`;
+  }
   const tools = useCodeExecution ? [CODE_EXEC_TOOL] : [SEARCH_TOOL];
   const model = genAI.getGenerativeModel({
     model: MODEL,
@@ -182,6 +188,78 @@ export const chatWithCsvTools = async (history, newMessage, csvHeaders, executeF
     if (toolResult?._chartType) {
       charts.push(toolResult);
     }
+
+    response = (
+      await chat.sendMessage([
+        { functionResponse: { name, response: { result: toolResult } } },
+      ])
+    ).response;
+  }
+
+  return { text: response.text(), charts, toolCalls };
+};
+
+// ── Function-calling chat with CSV + YouTube tools (async executeFn) ─────────
+// executeFn(toolName, args) → Promise<result>
+export const chatWithAllTools = async (
+  history,
+  newMessage,
+  executeFn,
+  options = {}
+) => {
+  const { csvHeaders, userContext, jsonSummary } = options;
+  const systemInstruction = await loadSystemPrompt();
+  const allDeclarations = [...CSV_TOOL_DECLARATIONS, ...YOUTUBE_TOOL_DECLARATIONS];
+  const model = genAI.getGenerativeModel({
+    model: MODEL,
+    tools: [{ functionDeclarations: allDeclarations }],
+  });
+
+  const baseHistory = history.map((m) => ({
+    role: m.role === 'user' ? 'user' : 'model',
+    parts: [{ text: m.content || '' }],
+  }));
+
+  let systemBlock = systemInstruction || '';
+  if (userContext?.firstName || userContext?.lastName) {
+    const name = [userContext.firstName, userContext.lastName].filter(Boolean).join(' ').trim();
+    if (name) systemBlock += `\n\nThe user you are talking to is: ${name}. Address them by name in your first message.`;
+  }
+
+  const chatHistory = systemBlock
+    ? [
+        {
+          role: 'user',
+          parts: [{ text: `Follow these instructions in every response:\n\n${systemBlock}` }],
+        },
+        { role: 'model', parts: [{ text: "Got it! I'll follow those instructions." }] },
+        ...baseHistory,
+      ]
+    : baseHistory;
+
+  const chat = model.startChat({ history: chatHistory });
+
+  let contextPrefix = '';
+  if (csvHeaders?.length) contextPrefix += `[CSV columns: ${csvHeaders.join(', ')}]\n\n`;
+  if (jsonSummary) contextPrefix += `${jsonSummary}\n\n`;
+  const msgWithContext = contextPrefix + newMessage;
+
+  let response = (await chat.sendMessage(msgWithContext)).response;
+  const charts = [];
+  const toolCalls = [];
+
+  for (let round = 0; round < 8; round++) {
+    const parts = response.candidates?.[0]?.content?.parts || [];
+    const funcCall = parts.find((p) => p.functionCall);
+    if (!funcCall) break;
+
+    const { name, args } = funcCall.functionCall;
+    console.log('[Tool]', name, args);
+    const toolResult = await executeFn(name, args);
+    console.log('[Tool result]', toolResult);
+
+    toolCalls.push({ name, args, result: toolResult });
+    if (toolResult?._chartType) charts.push(toolResult);
 
     response = (
       await chat.sendMessage([
