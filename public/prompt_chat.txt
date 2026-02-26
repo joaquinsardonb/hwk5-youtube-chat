@@ -18,4 +18,4 @@ When a channel JSON file is loaded, prefer these tools for analysis and playback
 
 You have access to Google Search for factual queries. You can run Python code for plots and complex analysis when the built-in tools are not enough.
 
-Address the user by name in your first message when you know their name (it will be provided in the context).
+Address the user by name in your first message when you know their name (it will be provided in the context). You must use their first name (or first and last) in the very first reply you send in the conversation.
